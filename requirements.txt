@@ -1,0 +1,9 @@
+# Dependências adicionais da imagem customizada do Airflow 2.10.5 (Python 3.12).
+# As versões exatas são resolvidas e fixadas via arquivo oficial de constraints:
+# https://raw.githubusercontent.com/apache/airflow/constraints-2.10.5/constraints-3.12.txt
+apache-airflow-providers-celery
+apache-airflow-providers-postgres
+flower
+pendulum
+psycopg2-binary
+requests

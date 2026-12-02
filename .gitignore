@@ -1,0 +1,29 @@
+# Ambiente e segredos
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Runtime Airflow, staging local e documentação interna
+logs/
+staging/
+plugins/
+docs/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# Ferramentas / SO
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.idea/
+.vscode/

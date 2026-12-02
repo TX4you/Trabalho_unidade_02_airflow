@@ -1,0 +1,132 @@
+# Overlay Cenário D — Escalabilidade automática (1 a 5 workers) com Docker Socket Proxy.
+# Uso: docker compose -f docker-compose.yml -f docker/compose.autoscale.yml up -d
+# Nota:
+# - Não define serviço airflow-worker estático: o autoscaler cria e reconcilia
+#   a partir de 0 workers usando configuração de referência independente.
+# - Limitação de segurança: o Docker Socket Proxy restringe endpoints da API Docker,
+#   mas CONTAINERS=1 + POST=1 ainda permite operações de ciclo de vida de containers
+#   no Docker Engine; filtros por labels no autoscaler são salvaguarda de aplicação
+#   e NÃO constituem isolamento de autorização do Docker Engine.
+
+services:
+  docker-socket-proxy:
+    image: tecnativa/docker-socket-proxy:0.3.0
+    environment:
+      CONTAINERS: "1"
+      IMAGES: "1"
+      NETWORKS: "1"
+      INFO: "1"
+      PING: "1"
+      VERSION: "1"
+      POST: "1"
+      # Endpoints explicitamente bloqueados
+      AUTH: "0"
+      BUILD: "0"
+      COMMIT: "0"
+      CONFIGS: "0"
+      DISTRIBUTION: "0"
+      EVENTS: "0"
+      EXEC: "0"
+      GRPC: "0"
+      NODES: "0"
+      PLUGINS: "0"
+      SECRETS: "0"
+      SERVICES: "0"
+      SESSION: "0"
+      SWARM: "0"
+      SYSTEM: "0"
+      TASKS: "0"
+      VOLUMES: "0"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:2375/_ping | grep -q OK"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
+    networks:
+      - autoscaler-net
+    labels:
+      marketplace.project: ${COMPOSE_PROJECT_NAME:-marketplace_airflow}
+      marketplace.component: docker-socket-proxy
+
+  autoscaler:
+    image: ${AUTOSCALER_IMAGE_NAME:-marketplace-autoscaler:1.0.0}
+    build:
+      context: ./autoscaler
+      dockerfile: Dockerfile
+    environment:
+      TZ: ${TZ:-America/Sao_Paulo}
+      COMPOSE_PROJECT_NAME: ${COMPOSE_PROJECT_NAME:-marketplace_airflow}
+      DOCKER_HOST: tcp://docker-socket-proxy:2375
+      AIRFLOW_IMAGE_NAME: ${AIRFLOW_IMAGE_NAME:-marketplace-airflow:2.10.5-python3.12}
+      AIRFLOW_UID: ${AIRFLOW_UID:-50000}
+      HOST_PROJECT_DIR: ${HOST_PROJECT_DIR:?Defina HOST_PROJECT_DIR no .env com o caminho absoluto do projeto}
+      REDIS_HOST: ${REDIS_HOST:-redis}
+      REDIS_PORT: ${REDIS_PORT:-6379}
+      REDIS_DB: ${REDIS_DB:-0}
+      CELERY_DEFAULT_QUEUE: ${CELERY_DEFAULT_QUEUE:-default}
+      POSTGRES_USER: ${POSTGRES_USER:-airflow}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_postgres_password}
+      POSTGRES_DB: ${POSTGRES_DB:-airflow}
+      AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW__CORE__FERNET_KEY:-}
+      AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW__WEBSERVER__SECRET_KEY:-change_me_webserver_secret_key}
+      AIRFLOW_PARALLELISM: ${AIRFLOW_PARALLELISM:-32}
+      AIRFLOW_MAX_ACTIVE_TASKS_PER_DAG: ${AIRFLOW_MAX_ACTIVE_TASKS_PER_DAG:-20}
+      AIRFLOW_MAX_ACTIVE_RUNS_PER_DAG: ${AIRFLOW_MAX_ACTIVE_RUNS_PER_DAG:-10}
+      AIRFLOW_WORKER_CONCURRENCY: ${AIRFLOW_WORKER_CONCURRENCY:-1}
+      MARKETPLACE_DB_HOST: postgres
+      MARKETPLACE_DB_PORT: "5432"
+      MARKETPLACE_DB: ${MARKETPLACE_DB:-marketplace}
+      MARKETPLACE_USER: ${MARKETPLACE_USER:-marketplace_user}
+      MARKETPLACE_PASSWORD: ${MARKETPLACE_PASSWORD:-change_me_marketplace_password}
+      SIMULATE_PROCESSING_SECONDS: ${SIMULATE_PROCESSING_SECONDS:-20}
+      MIN_WORKERS: ${MIN_WORKERS:-1}
+      MAX_WORKERS: ${MAX_WORKERS:-5}
+      POLL_INTERVAL_SECONDS: ${POLL_INTERVAL_SECONDS:-5}
+      SCALE_UP_COOLDOWN_SECONDS: ${SCALE_UP_COOLDOWN_SECONDS:-10}
+      SCALE_DOWN_COOLDOWN_SECONDS: ${SCALE_DOWN_COOLDOWN_SECONDS:-30}
+      SCALE_UP_STEP_MAX: ${SCALE_UP_STEP_MAX:-2}
+      SCALE_DOWN_STEP_MAX: ${SCALE_DOWN_STEP_MAX:-1}
+      IDLE_CYCLES_BEFORE_SCALE_DOWN: ${IDLE_CYCLES_BEFORE_SCALE_DOWN:-2}
+      WORKER_STARTUP_GRACE_SECONDS: ${WORKER_STARTUP_GRACE_SECONDS:-45}
+      INSPECT_TIMEOUT_SECONDS: ${INSPECT_TIMEOUT_SECONDS:-2.5}
+      DRAIN_RECHECK_DELAY_SECONDS: ${DRAIN_RECHECK_DELAY_SECONDS:-2}
+    volumes:
+      - autoscaler_state:/var/lib/autoscaler
+      - ./logs/autoscaler_workers:/var/log/autoscaler/worker_logs
+    user: "${AIRFLOW_UID:-50000}:0"
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - 'python -c "import os, time, sys; p=\"/tmp/autoscaler_healthy\"; sys.exit(0 if os.path.exists(p) and (time.time() - float(open(p).read())) < 30 else 1)"'
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+      docker-socket-proxy:
+        condition: service_healthy
+    networks:
+      - airflow-net
+      - autoscaler-net
+    labels:
+      marketplace.project: ${COMPOSE_PROJECT_NAME:-marketplace_airflow}
+      marketplace.component: autoscaler
+
+networks:
+  autoscaler-net:
+    driver: bridge
+    internal: true
+
+volumes:
+  autoscaler_state:

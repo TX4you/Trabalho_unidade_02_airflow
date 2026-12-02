@@ -1,0 +1,95 @@
+# Overlay Cenários A e B — Exatamente 3 workers fixos.
+# Uso: docker compose -f docker-compose.yml -f docker/compose.fixed.yml up -d
+# Nota: Âncora local autocontida (sem referência cruzada entre arquivos Compose).
+
+x-airflow-worker-fixed: &airflow-worker-fixed
+  image: ${AIRFLOW_IMAGE_NAME:-marketplace-airflow:2.10.5-python3.12}
+  command:
+    - celery
+    - worker
+    - -q
+    - ${CELERY_DEFAULT_QUEUE:-default}
+    - --concurrency
+    - "${AIRFLOW_WORKER_CONCURRENCY:-1}"
+  environment:
+    TZ: ${TZ:-America/Sao_Paulo}
+    AIRFLOW__CORE__EXECUTOR: CeleryExecutor
+    AIRFLOW__CORE__DEFAULT_TIMEZONE: America/Sao_Paulo
+    AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW__CORE__FERNET_KEY:-}
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__PARALLELISM: ${AIRFLOW_PARALLELISM:-32}
+    AIRFLOW__CORE__MAX_ACTIVE_TASKS_PER_DAG: ${AIRFLOW_MAX_ACTIVE_TASKS_PER_DAG:-20}
+    AIRFLOW__CORE__MAX_ACTIVE_RUNS_PER_DAG: ${AIRFLOW_MAX_ACTIVE_RUNS_PER_DAG:-10}
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:-airflow}:${POSTGRES_PASSWORD:-change_me_postgres_password}@postgres:5432/${POSTGRES_DB:-airflow}
+    AIRFLOW__CELERY__BROKER_URL: redis://redis:${REDIS_PORT:-6379}/${REDIS_DB:-0}
+    AIRFLOW__CELERY__RESULT_BACKEND: db+postgresql://${POSTGRES_USER:-airflow}:${POSTGRES_PASSWORD:-change_me_postgres_password}@postgres:5432/${POSTGRES_DB:-airflow}
+    AIRFLOW__CELERY__DEFAULT_QUEUE: ${CELERY_DEFAULT_QUEUE:-default}
+    AIRFLOW__OPERATORS__DEFAULT_QUEUE: ${CELERY_DEFAULT_QUEUE:-default}
+    AIRFLOW__CELERY__CELERY_CONFIG_OPTIONS: celery_config.CELERY_CONFIG
+    AIRFLOW__CELERY__WORKER_CONCURRENCY: ${AIRFLOW_WORKER_CONCURRENCY:-1}
+    AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW__WEBSERVER__SECRET_KEY:-change_me_webserver_secret_key}
+    DUMB_INIT_SETSID: "0"
+    MARKETPLACE_DB_HOST: postgres
+    MARKETPLACE_DB_PORT: "5432"
+    MARKETPLACE_DB_NAME: ${MARKETPLACE_DB:-marketplace}
+    MARKETPLACE_DB_USER: ${MARKETPLACE_USER:-marketplace_user}
+    MARKETPLACE_DB_PASSWORD: ${MARKETPLACE_PASSWORD:-change_me_marketplace_password}
+    SIMULATE_PROCESSING_SECONDS: ${SIMULATE_PROCESSING_SECONDS:-20}
+  volumes:
+    - ./dags:/opt/airflow/dags
+    - ./logs:/opt/airflow/logs
+    - ./config:/opt/airflow/config:ro
+    - ./staging:/opt/airflow/staging
+  user: "${AIRFLOW_UID:-50000}:0"
+  networks:
+    - airflow-net
+  stop_grace_period: 120s
+  restart: unless-stopped
+  depends_on:
+    redis:
+      condition: service_healthy
+    postgres:
+      condition: service_healthy
+    airflow-init:
+      condition: service_completed_successfully
+  healthcheck:
+    test:
+      - CMD-SHELL
+      - 'celery --app airflow.providers.celery.executors.celery_executor.app inspect ping -d "celery@$${HOSTNAME}"'
+    interval: 30s
+    timeout: 10s
+    retries: 5
+    start_period: 30s
+
+services:
+  airflow-worker-1:
+    <<: *airflow-worker-fixed
+    hostname: airflow-worker-1
+    labels:
+      marketplace.project: ${COMPOSE_PROJECT_NAME:-marketplace_airflow}
+      marketplace.component: airflow-worker
+      marketplace.worker_mode: fixed
+      marketplace.managed_by: compose
+      marketplace.worker_queue: ${CELERY_DEFAULT_QUEUE:-default}
+
+  airflow-worker-2:
+    <<: *airflow-worker-fixed
+    hostname: airflow-worker-2
+    labels:
+      marketplace.project: ${COMPOSE_PROJECT_NAME:-marketplace_airflow}
+      marketplace.component: airflow-worker
+      marketplace.worker_mode: fixed
+      marketplace.managed_by: compose
+      marketplace.worker_queue: ${CELERY_DEFAULT_QUEUE:-default}
+
+  airflow-worker-3:
+    <<: *airflow-worker-fixed
+    hostname: airflow-worker-3
+    labels:
+      marketplace.project: ${COMPOSE_PROJECT_NAME:-marketplace_airflow}
+      marketplace.component: airflow-worker
+      marketplace.worker_mode: fixed
+      marketplace.managed_by: compose
+      marketplace.worker_queue: ${CELERY_DEFAULT_QUEUE:-default}
+

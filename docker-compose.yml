@@ -1,0 +1,176 @@
+x-airflow-common: &airflow-common
+  image: ${AIRFLOW_IMAGE_NAME:-marketplace-airflow:2.10.5-python3.12}
+  build:
+    context: .
+    dockerfile: Dockerfile
+  environment: &airflow-common-env
+    TZ: ${TZ:-America/Sao_Paulo}
+    AIRFLOW__CORE__EXECUTOR: CeleryExecutor
+    AIRFLOW__CORE__DEFAULT_TIMEZONE: America/Sao_Paulo
+    AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW__CORE__FERNET_KEY:-}
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__PARALLELISM: ${AIRFLOW_PARALLELISM:-32}
+    AIRFLOW__CORE__MAX_ACTIVE_TASKS_PER_DAG: ${AIRFLOW_MAX_ACTIVE_TASKS_PER_DAG:-20}
+    AIRFLOW__CORE__MAX_ACTIVE_RUNS_PER_DAG: ${AIRFLOW_MAX_ACTIVE_RUNS_PER_DAG:-10}
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:-airflow}:${POSTGRES_PASSWORD:-change_me_postgres_password}@postgres:5432/${POSTGRES_DB:-airflow}
+    AIRFLOW__CELERY__BROKER_URL: redis://redis:${REDIS_PORT:-6379}/${REDIS_DB:-0}
+    AIRFLOW__CELERY__RESULT_BACKEND: db+postgresql://${POSTGRES_USER:-airflow}:${POSTGRES_PASSWORD:-change_me_postgres_password}@postgres:5432/${POSTGRES_DB:-airflow}
+    AIRFLOW__CELERY__DEFAULT_QUEUE: ${CELERY_DEFAULT_QUEUE:-default}
+    AIRFLOW__OPERATORS__DEFAULT_QUEUE: ${CELERY_DEFAULT_QUEUE:-default}
+    AIRFLOW__CELERY__CELERY_CONFIG_OPTIONS: celery_config.CELERY_CONFIG
+    AIRFLOW__CELERY__WORKER_CONCURRENCY: ${AIRFLOW_WORKER_CONCURRENCY:-1}
+    AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW__WEBSERVER__SECRET_KEY:-change_me_webserver_secret_key}
+    AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
+    MARKETPLACE_DB_HOST: postgres
+    MARKETPLACE_DB_PORT: "5432"
+    MARKETPLACE_DB_NAME: ${MARKETPLACE_DB:-marketplace}
+    MARKETPLACE_DB_USER: ${MARKETPLACE_USER:-marketplace_user}
+    MARKETPLACE_DB_PASSWORD: ${MARKETPLACE_PASSWORD:-change_me_marketplace_password}
+    SIMULATE_PROCESSING_SECONDS: ${SIMULATE_PROCESSING_SECONDS:-20}
+  volumes:
+    - ./dags:/opt/airflow/dags
+    - ./logs:/opt/airflow/logs
+    - ./config:/opt/airflow/config:ro
+    - ./staging:/opt/airflow/staging
+  user: "${AIRFLOW_UID:-50000}:0"
+  networks:
+    - airflow-net
+  depends_on: &airflow-common-depends-on
+    redis:
+      condition: service_healthy
+    postgres:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:16.6-alpine
+    environment:
+      TZ: ${TZ:-America/Sao_Paulo}
+      POSTGRES_USER: ${POSTGRES_USER:-airflow}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_postgres_password}
+      POSTGRES_DB: ${POSTGRES_DB:-airflow}
+      MARKETPLACE_DB: ${MARKETPLACE_DB:-marketplace}
+      MARKETPLACE_USER: ${MARKETPLACE_USER:-marketplace_user}
+      MARKETPLACE_PASSWORD: ${MARKETPLACE_PASSWORD:-change_me_marketplace_password}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./database/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-airflow} -d ${POSTGRES_DB:-airflow}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+    networks:
+      - airflow-net
+    labels:
+      marketplace.project: ${COMPOSE_PROJECT_NAME:-marketplace_airflow}
+      marketplace.component: postgres
+
+  redis:
+    image: redis:7.2.7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
+    networks:
+      - airflow-net
+    labels:
+      marketplace.project: ${COMPOSE_PROJECT_NAME:-marketplace_airflow}
+      marketplace.component: redis
+
+  airflow-init:
+    <<: *airflow-common
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        mkdir -p /opt/airflow/dags /opt/airflow/logs /opt/airflow/staging
+        chown -R "${AIRFLOW_UID:-50000}:0" /opt/airflow/logs /opt/airflow/staging
+        exec /entrypoint airflow version
+    environment:
+      <<: *airflow-common-env
+      _AIRFLOW_DB_MIGRATE: "true"
+      _AIRFLOW_WWW_USER_CREATE: "true"
+      _AIRFLOW_WWW_USER_USERNAME: ${_AIRFLOW_WWW_USER_USERNAME:-airflow}
+      _AIRFLOW_WWW_USER_PASSWORD: ${_AIRFLOW_WWW_USER_PASSWORD:-change_me_airflow_admin}
+    user: "0:0"
+    restart: "no"
+    labels:
+      marketplace.project: ${COMPOSE_PROJECT_NAME:-marketplace_airflow}
+      marketplace.component: airflow-init
+
+  airflow-webserver:
+    <<: *airflow-common
+    command: webserver
+    ports:
+      - "127.0.0.1:${AIRFLOW_WEB_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+    labels:
+      marketplace.project: ${COMPOSE_PROJECT_NAME:-marketplace_airflow}
+      marketplace.component: airflow-webserver
+
+  airflow-scheduler:
+    <<: *airflow-common
+    command: scheduler
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8974/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+    labels:
+      marketplace.project: ${COMPOSE_PROJECT_NAME:-marketplace_airflow}
+      marketplace.component: airflow-scheduler
+
+  flower:
+    <<: *airflow-common
+    command: celery flower
+    ports:
+      - "127.0.0.1:${FLOWER_PORT:-5555}:5555"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:5555/"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+    labels:
+      marketplace.project: ${COMPOSE_PROJECT_NAME:-marketplace_airflow}
+      marketplace.component: flower
+
+networks:
+  airflow-net:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  redis_data:
+
